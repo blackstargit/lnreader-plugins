@@ -15,6 +15,8 @@ type BookInfo = {
   authorItems?: Named;
   description?: string;
   categoryName?: string;
+  categoryType?: number | string;
+  categoryUrl?: string;
   tagInfos?: { tagName?: string }[] | null;
   actionStatus?: number;
   totalScore?: number;
@@ -45,6 +47,83 @@ type NextProps = {
 const STATUS: Record<number, string> = {
   30: NovelStatus.Ongoing,
   50: NovelStatus.Completed,
+};
+
+/** WebNovel `bookInfo.categoryType` values (1 = Novel, 4 = Fan-fic). */
+const NOVEL_CATEGORY_TYPE = 1;
+const FANFIC_CATEGORY_TYPE = 4;
+
+/** Sub-category names exclusive to WebNovel's Fan-fic section. */
+const FANFIC_CATEGORY_NAMES: Record<string, true> = {
+  'anime & comics': true,
+  'video games': true,
+  'celebrities': true,
+  'music & bands': true,
+  'movies': true,
+  'book & literature': true,
+  'books & literature': true,
+  'tv': true,
+  'theater': true,
+  'other fanfics': true,
+  'fan-fic': true,
+  'fanfic': true,
+  'fanfiction': true,
+};
+
+const isFanficLabel = (value?: string) =>
+  !!value && /^fan[-\s]?fic(?:tion)?$/i.test(value.trim());
+
+const isFanficCategoryName = (value?: string) =>
+  !!value &&
+  Object.prototype.hasOwnProperty.call(
+    FANFIC_CATEGORY_NAMES,
+    value.trim().toLowerCase(),
+  );
+
+const isFanfictionBook = (
+  book: BookInfo,
+  loadedCheerio: CheerioAPI,
+): boolean => {
+  const categoryType =
+    book.categoryType !== undefined &&
+    book.categoryType !== null &&
+    book.categoryType !== ''
+      ? Number(book.categoryType)
+      : undefined;
+
+  if (categoryType === FANFIC_CATEGORY_TYPE) {
+    return true;
+  }
+  if (categoryType === NOVEL_CATEGORY_TYPE) {
+    return false;
+  }
+  if (
+    book.categoryUrl &&
+    /\/stories\/fanfic(?:[/?#-]|$)/i.test(book.categoryUrl)
+  ) {
+    return true;
+  }
+  if (isFanficCategoryName(book.categoryName)) {
+    return true;
+  }
+  if ((book.tagInfos || []).some(tag => isFanficLabel(tag.tagName))) {
+    return true;
+  }
+  if (
+    loadedCheerio(
+      '.g_crumb a[href*="/stories/fanfic"], .det-hd-detail a[href*="/stories/fanfic"], .det-info a[href*="/stories/fanfic"]',
+    ).length > 0
+  ) {
+    return true;
+  }
+  let hasHtmlFanficTag = false;
+  loadedCheerio('.det-hd-detail > .det-hd-tag').each((_i, el) => {
+    const title = loadedCheerio(el).attr('title');
+    if (isFanficLabel(title) || isFanficCategoryName(title)) {
+      hasHtmlFanficTag = true;
+    }
+  });
+  return hasHtmlFanficTag;
 };
 
 const grouped = (n: number) =>
@@ -82,7 +161,7 @@ const stat = (n: unknown, format: (n: number) => string) =>
 class Webnovel implements Plugin.PluginBase {
   id = 'webnovel';
   name = 'Webnovel';
-  version = '1.1.0';
+  version = '1.2.0';
   icon = 'src/en/webnovel/icon.png';
   site = 'https://www.webnovel.com';
   headers = {
@@ -355,12 +434,26 @@ class Webnovel implements Plugin.PluginBase {
     const loadedCheerio = parseHTML(desktopBody);
 
     const genres: string[] = [];
+    const pushGenre = (raw?: string) => {
+      const normalized = raw && titleCase(raw);
+      if (normalized && genres.indexOf(normalized) < 0) {
+        genres.push(normalized);
+      }
+    };
     [book.categoryName]
       .concat((book.tagInfos || []).map(t => t.tagName))
-      .forEach(genre => {
-        const name = genre && titleCase(genre);
-        if (name && genres.indexOf(name) < 0) genres.push(name);
+      .forEach(pushGenre);
+    if (!genres.length) {
+      loadedCheerio('.det-hd-detail > .det-hd-tag').each((_i, el) => {
+        pushGenre(loadedCheerio(el).attr('title'));
       });
+    }
+    const hasFanfictionTag = genres.some(
+      g => g.toLowerCase().replace(/[^a-z0-9]/g, '') === 'fanfiction',
+    );
+    if (!hasFanfictionTag && isFanfictionBook(book, loadedCheerio)) {
+      genres.push('Fanfiction');
+    }
 
     const translators = names(book.groupItems).length
       ? names(book.groupItems)
@@ -412,9 +505,7 @@ class Webnovel implements Plugin.PluginBase {
         bookId && book.coverUpdateTime
           ? `https://book-pic.webnovel.com/bookcover/${bookId}?imageMogr2/thumbnail/600x&imageId=${book.coverUpdateTime}`
           : coverSrc && 'https:' + coverSrc,
-      genres: genres.length
-        ? genres.join(',')
-        : loadedCheerio('.det-hd-detail > .det-hd-tag').attr('title') || '',
+      genres: genres.join(','),
       summary:
         book.description?.replace(/\r\n?/g, '\n').trim() ||
         loadedCheerio('.j_synopsis > p')
